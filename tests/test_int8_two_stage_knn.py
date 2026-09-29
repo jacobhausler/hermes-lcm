@@ -10,7 +10,11 @@ from __future__ import annotations
 
 import sqlite3
 
-import numpy as np
+import pytest
+
+# d6e908c0e0880a0f: numpy is optional (prod serve lacks it); skip the module
+# cleanly instead of erroring at collection. Must precede hermes_lcm imports.
+np = pytest.importorskip("numpy")
 import hermes_lcm.vector_store as vector_store_module
 
 from hermes_lcm.vector_store import (

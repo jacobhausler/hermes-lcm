@@ -4,7 +4,7 @@ This repo also publishes GitHub Releases. This file is the repo-root release sur
 
 ## Unreleased
 
-No additional changes yet.
+- d6e908c0e0880a0f: tests no longer assume the optional numpy/tiktoken deps are installed (production serve has neither); the no-numpy exact-scan contract (coverage='full', no matrix caching) is now pinned, and the tiktoken guard skips cleanly on a broken install.
 
 ## v1.0.0-rc.1 - 2026-09-03
 
