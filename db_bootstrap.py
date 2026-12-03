@@ -2579,7 +2579,12 @@ def _record_integrity_failed(
 
 def _clear_integrity_failed(conn: sqlite3.Connection, spec: ExternalContentFtsSpec) -> None:
     ensure_metadata_table(conn)
-    conn.execute("DELETE FROM metadata WHERE key = ?", (_integrity_failed_key(spec),))
+    key = _integrity_failed_key(spec)
+    previous = conn.execute("SELECT value FROM metadata WHERE key = ?", (key,)).fetchone()
+    if previous is not None:
+        # Do not acquire the writer for an absent marker or clear a different
+        # marker published by a concurrent scan after the read.
+        conn.execute("DELETE FROM metadata WHERE key = ? AND value IS ?", (key, previous[0]))
 
 
 def load_integrity_failed(
@@ -3135,4 +3140,8 @@ def run_versioned_migrations(conn: sqlite3.Connection) -> None:
     # feature materialized lazily by VectorStore (recorded via the named
     # ``embeddings_v1`` marker), so a disabled install stays at v5 with no
     # embedding tables and the numeric counter is free for the temporal train.
-    set_schema_version(conn, current_version)
+    stamp = conn.execute("SELECT value FROM metadata WHERE key = 'schema_version'").fetchone()
+    # Every fresh agent opens both store and DAG. Do not take the SQLite writer
+    # just to replace an already canonical stamp with identical bytes.
+    if stamp is None or stamp[0] != str(current_version):
+        set_schema_version(conn, current_version)
