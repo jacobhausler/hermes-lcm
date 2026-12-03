@@ -450,9 +450,15 @@ class MessageStore:
             "observed_at_source",
             "ALTER TABLE messages ADD COLUMN observed_at_source TEXT",
         )
+        # Old writers and imports can still supply NULL after the first open.
+        # The sparse index keeps that repair available without scanning the
+        # whole message table or taking its writer on every warm open.
         self._conn.execute(
-            "UPDATE messages SET ingested_at = timestamp WHERE ingested_at IS NULL"
+            "CREATE INDEX IF NOT EXISTS idx_msg_pending_ingested_at "
+            "ON messages(store_id) WHERE ingested_at IS NULL"
         )
+        if self._conn.execute("SELECT 1 FROM messages WHERE ingested_at IS NULL LIMIT 1").fetchone():
+            self._conn.execute("UPDATE messages SET ingested_at = timestamp WHERE ingested_at IS NULL")
 
     # -- Write operations ---------------------------------------------------
 
