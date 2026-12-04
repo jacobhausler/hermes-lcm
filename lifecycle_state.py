@@ -11,6 +11,7 @@ This is the smallest viable substrate for cross-turn/session lifecycle state:
 from __future__ import annotations
 
 import functools
+import json
 import sqlite3
 import threading
 import time
@@ -718,92 +719,37 @@ class LifecycleStateStore:
         """
         conn = self._conn
         assert conn is not None
+        refs = "(NULLIF(lcm_lifecycle_state.current_session_id, ''), NULLIF(lcm_lifecycle_state.last_finalized_session_id, ''))"
+        filters = []
+        params = []
+        if max_age_hours is not None:
+            age = "COALESCE(NULLIF(current_bound_at, 0), NULLIF(last_finalized_at, 0), updated_at)"
+            filters.append(f"COALESCE({age} > ?, 0) = 0")
+            params.append(time.time() - float(max_age_hours) * 3600.0)
         protected = {str(s) for s in (protected_session_ids or ()) if s}
+        if protected:
+            filters.append(f"NOT EXISTS (SELECT 1 FROM json_each(?) WHERE value IN {refs})")
+            params.append(json.dumps(sorted(protected)))
+
+        def where() -> str:
+            tables = {r[0] for r in conn.execute(
+                "SELECT name FROM sqlite_master WHERE type='table' AND name IN ('messages', 'summary_nodes')"
+            )}
+            checks = [f"NOT EXISTS (SELECT 1 FROM {table} WHERE session_id IN {refs})"
+                      for table in ("messages", "summary_nodes") if table in tables]
+            return " AND ".join(filters + checks) or "1"
+
+        # The common bind-time no-op must not take the writer. Probe only the
+        # indexed session IDs referenced by lifecycle rows, not entire stores.
+        if conn.execute(f"SELECT 1 FROM lcm_lifecycle_state WHERE {where()} LIMIT 1", params).fetchone() is None:
+            return 0
 
         conn.execute("BEGIN IMMEDIATE")
         try:
-            sessions_with_data: set[str] = set()
-            tables = {
-                row[0] for row in conn.execute(
-                    "SELECT name FROM sqlite_master WHERE type='table'"
-                ).fetchall()
-            }
-
-            def _session_has_data(session_id: str) -> bool:
-                if not session_id:
-                    return False
-                if "messages" in tables and conn.execute(
-                    "SELECT 1 FROM messages WHERE session_id = ? LIMIT 1",
-                    (session_id,),
-                ).fetchone():
-                    return True
-                if "summary_nodes" in tables and conn.execute(
-                    "SELECT 1 FROM summary_nodes WHERE session_id = ? LIMIT 1",
-                    (session_id,),
-                ).fetchone():
-                    return True
-                return False
-
-            if "messages" in tables:
-                for row in conn.execute(
-                    "SELECT DISTINCT session_id FROM messages"
-                ).fetchall():
-                    sessions_with_data.add(str(row[0]))
-            if "summary_nodes" in tables:
-                for row in conn.execute(
-                    "SELECT DISTINCT session_id FROM summary_nodes"
-                ).fetchall():
-                    sessions_with_data.add(str(row[0]))
-
-            now = time.time()
-            max_age_seconds = (
-                float(max_age_hours) * 3600.0
-                if max_age_hours is not None
-                else None
-            )
-            deleted = 0
-
-            rows = conn.execute(
-                "SELECT * FROM lcm_lifecycle_state"
-            ).fetchall()
-            for row in rows:
-                cur = str(row["current_session_id"] or "")
-                fin = str(row["last_finalized_session_id"] or "")
-
-                if ((cur and cur in sessions_with_data)
-                        or (fin and fin in sessions_with_data)):
-                    continue
-
-                refs = {r for r in (cur, fin) if r}
-                if refs & protected:
-                    continue
-
-                if max_age_seconds is not None:
-                    row_age = (
-                        row["current_bound_at"]
-                        or row["last_finalized_at"]
-                        or row["updated_at"]
-                    )
-                    if row_age is not None and (now - float(row_age)) < max_age_seconds:
-                        continue
-
-                # Recheck against the tables right before deletion. BEGIN
-                # IMMEDIATE blocks concurrent writers while this transaction is
-                # open; this fresh query also keeps the safety check honest if
-                # the broad snapshot logic above changes later.
-                if _session_has_data(cur) or _session_has_data(fin):
-                    continue
-
-                conn.execute(
-                    "DELETE FROM lcm_lifecycle_state WHERE conversation_id = ?",
-                    (row["conversation_id"],),
-                )
-                deleted += 1
-
-            if deleted:
-                conn.commit()
-            else:
-                conn.rollback()
+            # Recheck eligibility (including table presence) under the writer;
+            # a session can acquire data after the read-only preflight.
+            deleted = conn.execute(f"DELETE FROM lcm_lifecycle_state WHERE {where()}", params).rowcount
+            conn.commit()
             return deleted
         except Exception:
             conn.rollback()
