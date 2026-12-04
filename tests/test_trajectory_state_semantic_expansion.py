@@ -651,7 +651,10 @@ def test_fallback_chunks_obey_the_shared_token_estimator(tmp_path, monkeypatch):
 
 
 def test_tiktoken_chunks_preserve_multibyte_boundaries(monkeypatch):
-    tiktoken = pytest.importorskip("tiktoken")
+    # d6e908c0e0880a0f: exc_type=ImportError also covers a broken install (e.g.
+    # the vendor _tiktoken ABI mismatch under py3.14, tracked in a259d4bcc3d977c4);
+    # plain importorskip only skips ModuleNotFoundError.
+    tiktoken = pytest.importorskip("tiktoken", exc_type=ImportError)
     encoder = tiktoken.get_encoding("cl100k_base")
     monkeypatch.setattr(token_module, "_get_encoder", lambda: encoder)
     store = object.__new__(TrajectoryStore)

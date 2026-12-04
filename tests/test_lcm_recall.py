@@ -1241,6 +1241,7 @@ def test_two_stage_full_approx_coverage_surfaces_as_approximate(recall_engine, m
     but ranks approximately, so it reports coverage='full_approx' and discloses
     the approximate prescreen in degraded_reason (like 'bounded' is disclosed),
     rather than passing as an exact 'full'."""
+    pytest.importorskip("numpy")  # d6e908c0e0880a0f: two-stage prescreen is numpy-gated
     recall_engine._config.embedding_binary_prescreen = True
     node = _add_summary(
         recall_engine, "kanban board dashboard sprint plan",
@@ -1274,7 +1275,17 @@ def test_pooled_vector_store_survives_across_recall_calls(recall_engine, monkeyp
         assert key in rc._vector_store_pool
         pooled = rc._vector_store_pool[key]["store"]
         # The pooled store's matrix cache is populated (survived the call).
-        assert pooled._matrix_cache
+        # d6e908c0e0880a0f: _matrix_cache is filled only by the numpy path; the
+        # pool-identity guarantees below run with or without numpy.
+        try:
+            from hermes_lcm.vector_store import _load_numpy as _probe_numpy
+
+            _probe_numpy()
+            has_np = True
+        except ImportError:
+            has_np = False
+        if has_np:
+            assert pooled._matrix_cache
 
         _recall(recall_engine, monkeypatch, include="summaries", limit=5)
         # Same instance reused, not rebuilt.
@@ -1286,6 +1297,7 @@ def test_pooled_vector_store_survives_across_recall_calls(recall_engine, monkeyp
 def test_matrix_cache_is_bounded_lru_not_cleared_on_miss():
     """sprint-opt-6: distinct candidate sets coexist in a bounded LRU rather than
     each miss clearing the whole cache."""
+    pytest.importorskip("numpy")  # d6e908c0e0880a0f: _numpy_rows/_matrix_cache are numpy-only
     import numpy as np
 
     import tempfile

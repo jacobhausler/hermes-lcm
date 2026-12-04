@@ -23,6 +23,18 @@ from hermes_lcm.dag import SummaryDAG, SummaryNode
 from hermes_lcm.vector_store import VectorStore, _pack_sign_bits
 
 
+def _numpy_present() -> bool:
+    """d6e908c0e0880a0f: numpy is an OPTIONAL dep (dependency-contract.json);
+    production serve (/opt/hermes/.venv) has none. Probe the real loader so the
+    dual-path asserts below pin whichever path this interpreter actually takes.
+    """
+    try:
+        vector_store_module._load_numpy()
+    except ImportError:
+        return False
+    return True
+
+
 MODEL = "flip-model"
 PROVIDER = "local"
 DIM = 3
@@ -163,9 +175,17 @@ def test_scan_bounds_route_a_synced_binary_identity_to_the_exact_scan(tmp_path):
         _record(store, _add_summary(dag, created_at=1.0 + index), [0.0, 1.0, 0.0])
     assert store._binary_fully_synced(store._current_profile()["identity_hash"], chunk=False)
 
-    # Unbounded: the two-stage path still runs and discloses its approximation.
+    # Unbounded: with numpy the two-stage path still runs and discloses its
+    # approximation; without numpy (prod serve) the exact batched scan takes the
+    # corpus and honestly reports 'full' (d6e908c0e0880a0f).
+    has_np = _numpy_present()
     unbounded = store.knn([1.0, 0.0, 0.0], k=1, model=MODEL, full_scan=True)
-    assert unbounded.coverage == "full_approx"
+    assert unbounded.coverage == ("full_approx" if has_np else "full")
+    if has_np:
+        assert len(store._binary_matrix_cache) == 1
+    else:
+        assert len(store._binary_matrix_cache) == 0
+        assert len(store._matrix_cache) == 0
 
     capped = store.knn(
         [1.0, 0.0, 0.0], k=1, model=MODEL, full_scan=True, scan_max_rows=1
@@ -219,9 +239,53 @@ def test_deadline_bounds_a_synced_binary_summary_prescreen(tmp_path, monkeypatch
         deadline=vector_store_module._monotonic() + 60.0,
     )
 
-    assert unbounded.coverage == "full_approx"
-    assert expired.coverage == "bounded"
-    assert expired.scanned == 1
-    assert expired.total == 2
+    has_np = _numpy_present()
+    if has_np:
+        assert unbounded.coverage == "full_approx"
+        assert expired.coverage == "bounded"
+        assert expired.scanned == 1
+        assert expired.total == 2
+    else:
+        # d6e908c0e0880a0f: without numpy the prescreen loop never runs, so both
+        # calls take the exact scan; the position-keyed deadline stub cannot make
+        # it report bounded, and coverage stays the honest 'full'.
+        assert unbounded.coverage == "full"
+        assert expired.coverage == "full"
+    store.close()
+    dag.close()
+
+
+def test_numpy_absent_synced_prescreen_reports_exact_full_without_caching(
+    tmp_path, monkeypatch
+):
+    """d6e908c0e0880a0f: pin the no-numpy contract on EVERY interpreter (prod
+    serve has no numpy). With _load_numpy forced unavailable, a fully-synced
+    binary identity must skip the two-stage prescreen, return the EXACT top-1
+    with coverage='full', and fill neither matrix cache (vector_store.py routes
+    the whole corpus to the exact batched scan whose pure-Python path never
+    populates _matrix_cache). Mutant sentinel for the go-gate (M1/M2).
+    """
+
+    def unavailable():
+        raise ImportError("numpy not installed")
+
+    monkeypatch.setattr(vector_store_module, "_load_numpy", unavailable)
+    db_path = tmp_path / "no-numpy-prescreen.db"
+    dag = SummaryDAG(db_path)
+    config = LCMConfig(embedding_binary_prescreen=True)
+    store = VectorStore(db_path, config=config)
+    store.register_profile(MODEL, PROVIDER, DIM)
+    oldest = _add_summary(dag, created_at=1.0)
+    _record(store, oldest, [1.0, 0.0, 0.0])
+    for index in range(1, 4):
+        _record(store, _add_summary(dag, created_at=1.0 + index), [0.0, 1.0, 0.0])
+    assert store._binary_fully_synced(store._current_profile()["identity_hash"], chunk=False)
+
+    result = store.knn([1.0, 0.0, 0.0], k=1, model=MODEL, full_scan=True)
+
+    assert result.coverage == "full"
+    assert [row[0] for row in result] == [str(oldest)]
+    assert len(store._binary_matrix_cache) == 0
+    assert len(store._matrix_cache) == 0
     store.close()
     dag.close()
