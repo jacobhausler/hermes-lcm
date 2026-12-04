@@ -3448,6 +3448,45 @@ class TestLifecycleStateStore:
         assert deleted == 0
         state.close()
 
+    def test_prune_no_candidates_does_not_wait_for_the_writer(self, tmp_path):
+        db_path = tmp_path / "prune-read-only.db"
+        state = LifecycleStateStore(db_path)
+        store = MessageStore(db_path)
+        state.bind_session("populated")
+        store.append("populated", {"role": "user", "content": "keep"}, source="cli")
+        with sqlite3.connect(db_path) as writer:
+            writer.execute("BEGIN IMMEDIATE")
+            state.connection.execute("PRAGMA busy_timeout=0")
+            assert state.prune_empty_sessions() == 0
+            assert state.get_by_conversation("populated") is not None
+        state.close()
+        store.close()
+
+    def test_prune_rechecks_data_that_landed_before_writer_acquisition(self, tmp_path):
+        db_path = tmp_path / "prune-recheck.db"
+        state = LifecycleStateStore(db_path)
+        store = MessageStore(db_path)
+        state.bind_session("about-to-ingest")
+        state.bind_session("empty")
+        state.finalize_session("about-to-ingest", "about-to-ingest")
+        appended = []
+
+        def ingest_on_write(statement):
+            if statement == "BEGIN IMMEDIATE":
+                store.append("about-to-ingest", {"role": "user", "content": "keep"}, source="cli")
+                appended.append(True)
+
+        state.connection.set_trace_callback(ingest_on_write)
+        try:
+            assert state.prune_empty_sessions() == 1
+            assert appended == [True]
+            assert state.get_by_conversation("about-to-ingest") is not None
+            assert state.get_by_conversation("empty") is None
+        finally:
+            state.connection.set_trace_callback(None)
+            state.close()
+            store.close()
+
     def test_prune_empty_sessions_handles_empty_table(self, tmp_path):
         state = LifecycleStateStore(tmp_path / "prune-empty-table.db")
         assert state.row_count() == 0
