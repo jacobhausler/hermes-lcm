@@ -29,7 +29,7 @@ concurrency:
 jobs:
   gates:
     name: gates
-    uses: jacobhausler/estate-ci/.github/workflows/estate-ci.yml@v1
+    uses: ./.github/workflows/estate-ci.yml
     with:
       legs: '[{"label":"floor","python":"3.11","hermes_pin":"tip","consumes":["py"]},{"label":"tip","python":"3.12","hermes_pin":"tip","consumes":["py"]}]'
       components: '["py"]'
