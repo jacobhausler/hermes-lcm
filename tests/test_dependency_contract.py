@@ -998,7 +998,10 @@ def test_dependency_contract_validation_is_wired_into_ci_and_release_gate():
         REPO_ROOT / "scripts" / "validate_release.sh"
     ).read_text(encoding="utf-8")
 
-    assert "estate-ci/.github/workflows/estate-ci.yml@v1" in ci_workflow
+    # estate-ci gen-4, vendored: the GitHub estate-ci repo is gone, so ci.yml
+    # calls the in-repo copy of the v1 reusable estate-ci.yml.
+    assert "uses: ./.github/workflows/estate-ci.yml" in ci_workflow
+    assert (REPO_ROOT / ".github" / "workflows" / "estate-ci.yml").is_file()
     assert "scripts/validate_dependency_contract.py" in ci_hook
     assert (
         'run_gate "dependency contract" "$PYTHON_BIN" '
