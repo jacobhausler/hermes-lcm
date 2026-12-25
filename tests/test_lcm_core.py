@@ -3021,6 +3021,38 @@ class TestLifecycleStateStore:
         finally:
             store.close()
 
+    def test_rebind_same_finalized_session_resumes_frontier(self, tmp_path):
+        db_path = tmp_path / "lifecycle-frontier-rebind-same.db"
+        store = LifecycleStateStore(db_path)
+        try:
+            store.bind_session("s1", conversation_id="c1")
+            store.advance_frontier("c1", "s1", 42)
+            store.finalize_session("c1", "s1", frontier_store_id=42)
+            finalized = store.get_by_conversation("c1")
+            assert finalized.current_session_id is None
+            assert finalized.current_frontier_store_id == 0
+            assert finalized.last_finalized_frontier_store_id == 42
+
+            rebound = store.bind_session("s1", conversation_id="c1")
+            assert rebound.current_session_id == "s1"
+            assert rebound.current_frontier_store_id == 42
+
+            # A row already bound with a cleared frontier (the state left by
+            # finalize_session before the next bind) is healed on re-bind.
+            store._conn.execute(
+                "UPDATE lcm_lifecycle_state SET current_frontier_store_id = 0 "
+                "WHERE conversation_id = 'c1'"
+            )
+            store._conn.commit()
+            healed = store.bind_session("s1", conversation_id="c1")
+            assert healed.current_frontier_store_id == 42
+
+            # A different session must still start from a clean frontier.
+            other = store.bind_session("s2", conversation_id="c1")
+            assert other.current_frontier_store_id == 0
+        finally:
+            store.close()
+
     def test_advance_frontier_refuses_stale_session_after_rebind(self, tmp_path):
         db_path = tmp_path / "lifecycle-frontier-rebind.db"
         store = LifecycleStateStore(db_path)
