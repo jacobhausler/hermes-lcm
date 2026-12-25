@@ -177,11 +177,28 @@ class LifecycleStateStore:
         last_reset_at = None
 
         if existing is not None:
-            if existing.current_session_id == session_id:
+            same_session_finalized_frontier = (
+                existing.last_finalized_frontier_store_id
+                if existing.last_finalized_session_id == session_id
+                else 0
+            )
+            if (
+                existing.current_session_id == session_id
+                and existing.current_frontier_store_id >= same_session_finalized_frontier
+            ):
                 return existing
             current_frontier = (
                 existing.current_frontier_store_id if existing.current_session_id == session_id else 0
             )
+            if (
+                existing.current_session_id in (None, session_id)
+                and same_session_finalized_frontier > current_frontier
+            ):
+                # finalize_session clears current_frontier_store_id when the
+                # conversation ends. Re-binding the same session must resume
+                # from its finalized checkpoint; starting at 0 made
+                # _get_store_id_map_for_messages scan every stored row again.
+                current_frontier = same_session_finalized_frontier
             current_bound_at = (
                 existing.current_bound_at if existing.current_session_id == session_id else now
             )
